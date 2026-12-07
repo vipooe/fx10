@@ -26,8 +26,8 @@
         dev_vendor: 'Lampa',
         dev_model: 'FX10',
         dev_os: '12',
-        // адрес помощника (без слэша на конце).
-        // Vercel доступен из РФ без VPN; старый workers.dev - запасной.
+        // Резерв: is-a.dev (после одобрения PR #64706) или GitHub Pages — уже работает.
+        // default_worker: 'https://filmixfx10.is-a.dev'
         default_worker: 'https://filmix-fx7.vercel.app'
     };
 
@@ -47,6 +47,26 @@ function workerUrl() {
             w = FX10_CONFIG.default_worker;
         }
         return w;
+    }
+
+    // Запасные адреса API: is-a.dev/GitHub Pages — только статика (сам fx10.js),
+    // API всегда на сервере. Если Vercel не отвечает — уходим на Cloudflare Worker.
+    var BACKUP_WORKERS = [
+        'https://filmix-fx5.offtesrer3.workers.dev'
+    ];
+    var active_worker = '';
+    function currentWorker() {
+        return active_worker || workerUrl();
+    }
+    function tryBackupWorker(onDone) {
+        for (var i = 0; i < BACKUP_WORKERS.length; i++) {
+            if (BACKUP_WORKERS[i] !== currentWorker()) {
+                active_worker = BACKUP_WORKERS[i];
+                if (onDone) onDone(active_worker);
+                return;
+            }
+        }
+        if (onDone) onDone('');
     }
 
     // filmix-APP-API живёт только по http (у https неверный сертификат)
@@ -80,7 +100,7 @@ function workerUrl() {
     //  - Lampa может быть на https => прямой http-запрос заблокируется
     //  - APP-API отдаёт ссылки ТОЛЬКО мобильному User-Agent (это делает Worker)
     function getApiEndpoint(method) {
-        var w = workerUrl();
+        var w = currentWorker();
         if (!w) return api_base + method;
         return w + '/app?m=' + encodeURIComponent(method);
     }
@@ -96,9 +116,9 @@ function workerUrl() {
         last_ok: 0,
 
         // Главная точка входа: гарантировать привязку устройства
-        ensureDeviceBound: function(onReady, onError) {
+        ensureDeviceBound: function(onReady, onError, isRetry) {
             var self = this;
-            var w = workerUrl();
+            var w = currentWorker();
 
             if (!w) {
                 Lampa.Noty.show('FX10: не задан адрес Worker (Настройки → FILMIX FX 10 (резерв, is-a.dev))');
@@ -152,6 +172,13 @@ function workerUrl() {
                 }
             }, function() {
                 self.is_healing = false;
+                if (!isRetry) {
+                    tryBackupWorker(function(next) {
+                        if (next) self.ensureDeviceBound(onReady, onError, true);
+                        else if (onError) onError('FX10: Worker недоступен. Проверьте адрес и деплой.');
+                    });
+                    return;
+                }
                 if (onError) onError('FX10: Worker недоступен. Проверьте адрес и деплой.');
             });
         },
